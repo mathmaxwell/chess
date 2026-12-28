@@ -24,11 +24,27 @@ python -m humanchess examples/game.pgn --stockfish
 Рейтинги берутся из PGN, `--elo 1200` задаёт свой, `--model maia3-79m` включает
 более точную, но медленную модель.
 
-## API
+## Сайт
 
 ```bash
 uvicorn humanchess.api:app
 ```
+
+Откройте http://localhost:8000. Доска и разбор вставленного PGN работают без входа.
+Вход через Google открывает профиль: пользователь указывает ник Chess.com, и сайт
+загружает его партии из [публичного API](https://www.chess.com/news/view/published-data-api).
+
+### Настройка входа через Google
+
+1. В [Google Cloud Console](https://console.cloud.google.com/apis/credentials) создайте
+   OAuth client ID типа **Web application**.
+2. В **Authorized JavaScript origins** добавьте `http://localhost` и `http://localhost:8000`
+   (позже и адрес своего сайта).
+3. `cp .env.example .env`, впишите `GOOGLE_CLIENT_ID` и `SESSION_SECRET`, перезапустите сервер.
+
+Открывайте сайт именно через `localhost`, а не `127.0.0.1`: Google сверяет адрес.
+
+## API
 
 - `POST /move`: `{"fen": "...", "elo": 1500}` → вероятные человеческие ходы
 - `POST /analyze`: `{"pgn": "...", "stockfish": true}` → разбор партии
@@ -43,4 +59,5 @@ pytest
 
 ## Лицензии
 
-Maia-3 распространяется под AGPL-3.0, Stockfish под GPL-3.0.
+Maia-3 распространяется под AGPL-3.0, Stockfish и доска chessground (вместе с фигурами
+cburnett) под GPL-3.0, chess.js под BSD-2-Clause. Проект не связан с Chess.com.

@@ -4,3 +4,7 @@ fastapi
 uvicorn
 pytest
 httpx
+google-auth
+requests
+itsdangerous
+python-dotenv

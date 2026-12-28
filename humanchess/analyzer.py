@@ -113,6 +113,7 @@ def analyze_game(
             "color": "white" if before.turn else "black",
             "fen": before.fen(),
             "played": before.san(move),
+            "played_uci": move.uci(),
             "played_probability": round(probs[move], 4),
             "human_moves": _candidates(before, probs, top),
         }
@@ -124,6 +125,7 @@ def analyze_game(
                 loss = 0.0
             item |= {
                 "best_move": before.san(best) if best else None,
+                "best_uci": best.uci() if best else None,
                 "eval_cp": cp,
                 "win_loss": round(loss, 1),
                 "mark": next((name for limit, name in MARKS if loss >= limit), None),
@@ -136,6 +138,7 @@ def analyze_game(
         "black": game.headers.get("Black", "?"),
         "white_elo": white_elo,
         "black_elo": black_elo,
+        "start_fen": boards[0].fen(),
         "match_rate": round(matches / len(played), 3),
         "moves": moves,
     }
