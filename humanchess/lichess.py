@@ -1,14 +1,15 @@
 """История партий из публичного API Lichess."""
 
 import json
+import os
 from datetime import UTC, datetime
 from threading import Lock
 
 import httpx
 
-from .errors import PlatformError
+from .errors import LichessError
 
-HOST = "https://lichess.org"
+HOST = os.environ.get("LICHESS_HOST", "https://lichess.org")  # другой адрес нужен для тестов
 HEADERS = {"User-Agent": "human-chess/0.1"}
 # Lichess отдаёт около 20 партий в секунду, поэтому месяц ограничен.
 MAX_GAMES = 200
@@ -22,16 +23,16 @@ def _get(path: str, accept: str = "application/json", **params) -> httpx.Respons
             r = httpx.get(HOST + path, params=params, timeout=30,
                           headers=HEADERS | {"Accept": accept})
     except httpx.HTTPError as exc:
-        raise PlatformError("Lichess не отвечает, попробуйте позже") from exc
+        raise LichessError("Lichess не отвечает, попробуйте позже") from exc
     if r.status_code == 404:
-        raise PlatformError("На Lichess такого игрока нет", 404)
+        raise LichessError("На Lichess такого игрока нет", 404)
     if r.status_code == 429:
-        raise PlatformError("Lichess просит подождать, попробуйте через минуту", 503)
+        raise LichessError("Lichess просит подождать, попробуйте через минуту", 503)
     if r.status_code != 200:
-        raise PlatformError(f"Lichess ответил ошибкой {r.status_code}")
+        raise LichessError(f"Lichess ответил ошибкой {r.status_code}")
     # Если перечислить в Accept несколько форматов, Lichess выбирает случайный.
     if not r.headers.get("content-type", "").startswith(accept):
-        raise PlatformError("Lichess прислал неожиданный ответ, попробуйте ещё раз")
+        raise LichessError("Lichess прислал неожиданный ответ, попробуйте ещё раз")
     return r
 
 

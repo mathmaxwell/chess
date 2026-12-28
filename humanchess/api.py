@@ -1,16 +1,17 @@
 """Запуск: uvicorn humanchess.api:app"""
 
+import json
 import logging
 import os
 import secrets
 from functools import lru_cache
 from pathlib import Path
 from threading import BoundedSemaphore
-from typing import Annotated, Literal
+from typing import Annotated
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from google.auth.exceptions import GoogleAuthError, TransportError
 from google.auth.transport import requests as google_requests
@@ -18,22 +19,18 @@ from google.oauth2 import id_token
 from pydantic import BaseModel, Field
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import chesscom, chesscom_login, lichess, lichess_login, oauth, users
-from .analyzer import DEFAULT_ELO, analyze_game, parse_fen, parse_pgn, predict_position
-from .errors import PlatformError
-from .model import HumanModel
+load_dotenv()  # до импорта модулей, которые читают настройки
 
-load_dotenv()
+from . import lichess, lichess_login, play, users
+from .analyzer import DEFAULT_ELO, analyze_game, parse_fen, parse_pgn, predict_position
+from .errors import LichessError, LoginError
+from .model import HumanModel
 
 log = logging.getLogger("uvicorn.error")
 
 MAX_PLIES = 600
 STATIC = Path(__file__).parent / "static"
 STOCKFISH_SLOTS = BoundedSemaphore(2)
-
-Platform = Literal["chesscom", "lichess"]
-LOGINS = {"chesscom": chesscom_login, "lichess": lichess_login}
-HISTORY = {"chesscom": chesscom, "lichess": lichess}
 
 app = FastAPI(title="Human Chess")
 app.add_middleware(
@@ -57,6 +54,17 @@ get_model()  # загружаем при старте, чтобы первый �
 
 # --- Ходы -------------------------------------------------------------------
 
+def session_user(request: Request) -> dict | None:
+    return users.get(request.session.get("user", ""))
+
+
+def no_help_while_playing(user: Annotated[dict | None, Depends(session_user)]) -> None:
+    """Правила Lichess запрещают любую помощь во время партии."""
+    token = user and users.token_of(user)
+    if token and play.is_playing(user["id"], token):
+        raise HTTPException(423, "Во время партии на Lichess подсказки и разбор отключены")
+
+
 class PositionRequest(BaseModel):
     fen: str = Field(max_length=100)
     moves: list[Annotated[str, Field(max_length=5)]] = Field([], max_length=MAX_PLIES)
@@ -73,7 +81,7 @@ class GameRequest(BaseModel):
     stockfish: bool = False
 
 
-@app.post("/move")
+@app.post("/move", dependencies=[Depends(no_help_while_playing)])
 def human_move(req: PositionRequest):
     """Вероятные ходы человека в позиции `fen` после ходов `moves` (UCI)."""
     try:
@@ -86,7 +94,7 @@ def human_move(req: PositionRequest):
                                       req.opponent_elo or req.elo, req.top)}
 
 
-@app.post("/analyze")
+@app.post("/analyze", dependencies=[Depends(no_help_while_playing)])
 def analyze(req: GameRequest):
     try:
         game = parse_pgn(req.pgn)
@@ -109,12 +117,7 @@ class Login(BaseModel):
     credential: str = Field(max_length=5000)
 
 
-class ChesscomLink(BaseModel):
-    username: str = Field(max_length=50)
-
-
-def current_user(request: Request) -> dict:
-    user = users.get(request.session.get("user", ""))
+def current_user(user: Annotated[dict | None, Depends(session_user)]) -> dict:
     if user is None:
         raise HTTPException(401, "Сначала войдите")
     return user
@@ -127,18 +130,14 @@ def _profile(user: dict) -> dict:
     return {
         "name": user["name"],
         "email": user["email"],
-        "chesscom": user["chesscom"],
-        "chesscom_verified": user["chesscom_id"] is not None,
         "lichess": user["lichess"],
+        "can_play": users.token_of(user) is not None,
     }
 
 
 @app.get("/api/config")
 def config():
-    return {
-        "google_client_id": os.environ.get("GOOGLE_CLIENT_ID") or None,
-        "logins": [name for name, login in LOGINS.items() if login.client_id()],
-    }
+    return {"google_client_id": os.environ.get("GOOGLE_CLIENT_ID") or None}
 
 
 @app.post("/api/login")
@@ -158,44 +157,43 @@ def login(req: Login, request: Request):
     return _profile(users.get(info["sub"]))
 
 
-@app.get("/auth/{platform}", include_in_schema=False)
-def platform_start(platform: Platform, request: Request):
-    login = LOGINS[platform]
-    if not login.client_id():
-        raise HTTPException(503, "Этот вход не настроен")
-    base = oauth.base_url()
+@app.get("/auth/lichess", include_in_schema=False)
+def lichess_start(request: Request, play: bool = False):
+    if play and not users.can_store_token():
+        raise HTTPException(503, "Для игры нужен SESSION_SECRET (см. README)")
+    base = lichess_login.base_url()
     if str(request.base_url).split("://")[1].rstrip("/") != base.split("://")[1]:
-        # Cookie должна быть на том же адресе, куда площадка вернёт пользователя.
+        # Cookie должна быть на том же адресе, куда Lichess вернёт пользователя.
         if "retry" in request.query_params:
             raise HTTPException(500, "BASE_URL не совпадает с адресом сайта")
-        return RedirectResponse(f"{base}/auth/{platform}?retry=1", 303)
-    url, request.session[f"{platform}_login"] = login.start()
+        return RedirectResponse(f"{base}/auth/lichess?retry=1&play={int(play)}", 303)
+    url, request.session["lichess_login"] = lichess_login.start(play)
     return RedirectResponse(url, 303)
 
 
-@app.get("/auth/{platform}/callback", include_in_schema=False)
-def platform_callback(
-    platform: Platform, request: Request, code: str = "", state: str = "", error: str = ""
-):
-    saved = request.session.pop(f"{platform}_login", None)
+@app.get(lichess_login.CALLBACK_PATH, include_in_schema=False)
+def lichess_callback(request: Request, code: str = "", state: str = "", error: str = ""):
+    saved = request.session.pop("lichess_login", None)
     if error or not code:
-        return RedirectResponse(f"/?platform={platform}&login=cancelled", 303)
+        return RedirectResponse("/?login=cancelled", 303)
     try:
-        account_id, username = LOGINS[platform].finish(code, state, saved)
-    except oauth.LoginError as exc:
-        log.warning("Вход через %s не удался: %s", platform, exc)
-        return RedirectResponse(f"/?platform={platform}&login=failed", 303)
+        lichess_id, username, token = lichess_login.finish(code, state, saved)
+    except LoginError as exc:
+        log.warning("Вход через Lichess не удался: %s", exc)
+        return RedirectResponse("/?login=failed", 303)
 
     # Уже вошли: подключаем аккаунт к этому профилю. Иначе ищем профиль или создаём новый.
-    user = users.get(request.session.get("user", "")) or users.find(platform, account_id)
+    user = session_user(request) or users.find_by_lichess(lichess_id)
     if user:
         user_id = user["id"]
     else:
-        user_id = f"{platform}:{account_id}"
+        user_id = f"lichess:{lichess_id}"
         users.save_login(user_id, "", username)
-    users.link(user_id, platform, username, account_id)
+    users.link_lichess(user_id, username, lichess_id)
+    if token:
+        users.set_token(user_id, token)
     request.session["user"] = user_id
-    return RedirectResponse(f"/?platform={platform}", 303)
+    return RedirectResponse("/", 303)
 
 
 @app.post("/api/logout")
@@ -209,37 +207,91 @@ def me(user: User):
     return _profile(user)
 
 
-@app.put("/api/me/chesscom")
-def link_chesscom(req: ChesscomLink, user: User):
-    username = chesscom.find_player(req.username.strip())
-    users.link(user["id"], "chesscom", username)
-    return _profile(users.get(user["id"]))
-
-
-def linked_username(platform: Platform, user: User) -> str:
-    if not user[platform]:
-        raise HTTPException(409, "Сначала подключите аккаунт")
-    return user[platform]
+def linked_username(user: User) -> str:
+    if not user["lichess"]:
+        raise HTTPException(409, "Сначала подключите Lichess")
+    return user["lichess"]
 
 
 Username = Annotated[str, Depends(linked_username)]
 
 
-@app.get("/api/{platform}/months")
-def months(platform: Platform, username: Username):
-    return HISTORY[platform].list_months(username)
+@app.get("/api/months")
+def months(username: Username):
+    return lichess.list_months(username)
 
 
-@app.get("/api/{platform}/games/{year}/{month}")
-def games(platform: Platform, year: int, month: int, username: Username):
+@app.get("/api/games/{year}/{month}")
+def games(year: int, month: int, username: Username):
     if not (2000 <= year <= 2100 and 1 <= month <= 12):
         raise HTTPException(422, "Некорректный месяц")
-    return HISTORY[platform].list_games(username, year, month)
+    return lichess.list_games(username, year, month)
 
 
-@app.exception_handler(PlatformError)
-def platform_error(_: Request, exc: PlatformError):
+@app.exception_handler(LichessError)
+def lichess_error(_: Request, exc: LichessError):
     return JSONResponse({"detail": str(exc)}, exc.status)
+
+
+# --- Игра на Lichess --------------------------------------------------------
+
+def play_token(user: User) -> str:
+    token = users.token_of(user)
+    if token is None:
+        raise HTTPException(409, "Сначала разрешите игру через Lichess")
+    return token
+
+
+Token = Annotated[str, Depends(play_token)]
+
+
+async def _stream(lines):
+    """Строки NDJSON. Ошибка посреди потока приходит последней строкой."""
+    try:
+        async for line in lines:
+            yield line + "\n"
+    except LichessError as exc:
+        yield json.dumps({"error": str(exc)}) + "\n"
+
+
+@app.get("/api/play")
+def ongoing_games(user: User, token: Token):
+    return play.ongoing(user["id"], token, fresh=True)
+
+
+@app.post("/api/play")
+async def new_game(req: play.NewGame, user: User, token: Token):
+    if req.kind == "friend" and not req.username:
+        raise HTTPException(422, "Укажите ник соперника")
+    if req.kind == "random" and req.minutes * 60 + req.increment * 40 < 480:
+        raise HTTPException(422, "Со случайным соперником Lichess разрешает только рапид и классику")
+    return StreamingResponse(_stream(play.new_game(user["id"], token, req)),
+                             media_type="application/x-ndjson")
+
+
+@app.delete("/api/play")
+def disconnect_play(user: User, token: Token):
+    users.set_token(user["id"], None)
+    lichess_login.revoke(token)
+    return {}
+
+
+@app.get("/api/play/{game_id}")
+async def watch_game(game_id: play.GameId, user: User, token: Token):
+    return StreamingResponse(_stream(play.watch(user["id"], token, game_id)),
+                             media_type="application/x-ndjson")
+
+
+@app.post("/api/play/{game_id}/move/{uci}")
+def play_move(game_id: play.GameId, uci: play.Uci, token: Token):
+    play.move(token, game_id, uci)
+    return {}
+
+
+@app.post("/api/play/{game_id}/{action}")
+def play_action(game_id: play.GameId, action: play.Action, token: Token):
+    play.act(token, game_id, action)
+    return {}
 
 
 # --- Страница ---------------------------------------------------------------

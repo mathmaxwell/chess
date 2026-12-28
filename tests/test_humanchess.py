@@ -66,3 +66,10 @@ def test_api():
 ])
 def test_bad_input(path, body):
     assert client.post(path, json=body).status_code == 422
+
+
+def test_move_after_history():
+    ok = client.post("/move", json={"fen": chess.STARTING_FEN, "moves": ["e2e4"]}).json()["moves"]
+    assert ok[0]["uci"] in ("e7e5", "c7c5")
+    bad = client.post("/move", json={"fen": chess.STARTING_FEN, "moves": ["e2e5"]})
+    assert bad.status_code == 422

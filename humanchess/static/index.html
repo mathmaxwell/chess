@@ -14,7 +14,6 @@
 <header>
   <h1>Human Chess</h1>
   <div id="account">
-    <a id="chesscom-login" class="button" href="/auth/chesscom" hidden>Войти через Chess.com</a>
     <a id="lichess-login" class="button" href="/auth/lichess" hidden>Войти через Lichess</a>
     <div id="google-button"></div>
     <span id="user-name"></span>
@@ -47,12 +46,56 @@
         <select id="elo"></select>
       </label>
     </div>
+    <label><input type="checkbox" id="show-hints" checked> Показывать подсказки</label>
     <div id="hints"></div>
     <p id="engine"></p>
     <button id="back-to-game" hidden>Вернуться к партии</button>
+    <button id="review" hidden>Разобрать партию</button>
     <h2>Ходы</h2>
     <div id="moves"></div>
     <p id="status" role="status"></p>
+  </section>
+
+  <div class="side">
+  <section class="panel">
+    <h2>Играть</h2>
+    <form id="play-form">
+      <label>Соперник
+        <select id="kind">
+          <option value="maia">Maia, тренировка с подсказками</option>
+          <option value="random">Lichess: случайный соперник</option>
+          <option value="friend">Lichess: игрок по нику</option>
+          <option value="computer">Lichess: компьютер</option>
+        </select>
+      </label>
+      <label data-for="maia">Рейтинг Maia <select id="maia-elo"></select></label>
+      <label data-for="friend">Ник соперника
+        <input id="opponent" maxlength="30" pattern="[A-Za-z0-9_\-]+" autocomplete="off">
+      </label>
+      <label data-for="computer">Уровень <select id="level"></select></label>
+      <label data-for="random friend computer">Время <select id="time"></select></label>
+      <label data-for="maia friend computer">Мой цвет
+        <select id="color">
+          <option value="random">случайный</option>
+          <option value="white">белые</option>
+          <option value="black">чёрные</option>
+        </select>
+      </label>
+      <label data-for="random friend"><input type="checkbox" id="rated"> На рейтинг</label>
+      <p class="muted" data-for="random friend computer">Партия идёт на Lichess. По его правилам подсказки до конца партии отключены.</p>
+      <button id="start">Начать</button>
+      <a id="allow-play" class="button" href="/auth/lichess?play=1" hidden>Разрешить игру через Lichess</a>
+    </form>
+    <p id="play-status" role="status"></p>
+    <div id="play-controls" class="controls" hidden>
+      <button id="cancel-search">Отменить поиск</button>
+      <button id="accept-draw">Принять ничью</button>
+      <button id="decline-draw">Отклонить</button>
+      <button id="offer-draw">Предложить ничью</button>
+      <button id="claim-victory">Засчитать победу</button>
+      <button id="abort">Отменить партию</button>
+      <button id="resign">Сдаться</button>
+    </div>
   </section>
 
   <section class="panel">
@@ -60,19 +103,11 @@
     <p id="login-error" role="alert" hidden></p>
     <p id="login-hint" class="muted"></p>
     <div id="profile" hidden>
-      <div class="tabs">
-        <button id="tab-chesscom" data-platform="chesscom">Chess.com</button>
-        <button id="tab-lichess" data-platform="lichess">Lichess</button>
-      </div>
-      <a id="link-account" class="button" hidden></a>
-      <form id="chesscom-form" class="row">
-        <input id="chesscom" placeholder="Ник на Chess.com" aria-label="Ник на Chess.com"
-               maxlength="50" autocomplete="off" required>
-        <button>Сохранить</button>
-      </form>
+      <a id="link-account" class="button" href="/auth/lichess" hidden>Подключить Lichess</a>
       <select id="month" aria-label="Месяц" hidden></select>
       <p id="games-status" class="muted" role="status"></p>
       <div id="games"></div>
+      <button id="disconnect-play" hidden>Запретить игру через этот сайт</button>
     </div>
     <details id="paste">
       <summary>Вставить PGN</summary>
@@ -82,6 +117,7 @@
       </form>
     </details>
   </section>
+  </div>
 </main>
 </body>
 </html>

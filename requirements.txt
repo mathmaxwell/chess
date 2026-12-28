@@ -7,6 +7,5 @@ httpx
 google-auth
 requests
 itsdangerous
-pyjwt[crypto]
-certifi
+cryptography
 python-dotenv

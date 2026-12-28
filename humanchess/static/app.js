@@ -4,9 +4,7 @@ import { Chess, DEFAULT_POSITION } from "/static/vendor/chess.js";
 const $ = (id) => document.getElementById(id);
 const MARKS = { "зевок": "??", "ошибка": "?", "неточность": "?!" };
 const RESULTS = { win: "Победа", loss: "Поражение", draw: "Ничья" };
-const TIME_CLASSES = { bullet: "пуля", blitz: "блиц", rapid: "рапид", daily: "по переписке",
-  ultraBullet: "ультрапуля", classical: "классика", correspondence: "по переписке" };
-const PLATFORMS = { chesscom: "Chess.com", lichess: "Lichess" };
+const TIME_CLASSES = { bullet: "пуля", blitz: "блиц", rapid: "рапид", ultraBullet: "ультрапуля", classical: "классика", correspondence: "по переписке" };
 const LICHESS_LIMIT = 200;
 
 let startFen = DEFAULT_POSITION;
@@ -19,8 +17,9 @@ let positionId = 0;  // отбрасываем ответы на устарев�
 let gameId = 0;
 let monthId = 0;
 let currentUser = null;
-let config = { logins: [] };
-let platform = null;
+let live = null;      // идущая партия на Lichess
+let training = null;  // тренировка против Maia
+let search = null;    // поиск соперника, его можно прервать
 
 async function api(path, { method = "GET", body } = {}) {
   let response;
@@ -77,6 +76,7 @@ async function onBoardMove(from, to) {
   const promotes = chess.moves({ square: from, verbose: true }).some((m) => m.to === to && m.promotion);
   const piece = promotes ? await askPromotion(color(chess)) : "";
   if (piece === null) return render();
+  if (live) return sendMove(from + to + piece);
   play(from + to + piece);
 }
 
@@ -107,6 +107,17 @@ function askPromotion(side) {
 function play(uci) {
   if (line[ply] !== uci) line = [...line.slice(0, ply), uci];
   go(ply + 1);
+  if (training) maiaReply();
+}
+
+/** Чьими фигурами сейчас можно ходить. */
+function movableColor(chess) {
+  if (live) {
+    const myTurn = !live.over && !live.sending && ply === line.length && color(chess) === live.color;
+    return myTurn ? live.color : undefined;
+  }
+  if (training) return training.color;
+  return color(chess);
 }
 
 function go(target) {
@@ -137,24 +148,55 @@ function render() {
     turnColor: color(chess),
     lastMove: last ? [last.slice(0, 2), last.slice(2, 4)] : undefined,
     check: chess.isCheck(),
-    movable: { color: color(chess), dests },
+    movable: { color: movableColor(chess), dests },
   });
   renderPlayers();
+  if (live) updateClocks();
   renderMoves();
   $("first").disabled = $("prev").disabled = ply === 0;
   $("next").disabled = $("last").disabled = ply === line.length;
   $("back-to-game").hidden = !report || line.join() === mainLine().join();
+  $("review").hidden = Boolean(report) || !line.length || Boolean(live && !live.over);
   updateHints(chess);
+}
+
+function playerInfo(side) {
+  if (live) return [live[side].name, live[side].elo];
+  if (training) return side === training.color ? ["Вы"] : ["Maia", training.elo];
+  if (report) return [report[side] === "?" ? null : report[side], report[`${side}_elo`]];
+  return [];
 }
 
 function renderPlayers() {
   for (const [id, side] of [["player-bottom", orientation],
     ["player-top", orientation === "white" ? "black" : "white"]]) {
-    const known = report && report[side] !== "?";
-    const name = known ? report[side] : side === "white" ? "Белые" : "Чёрные";
-    $(id).replaceChildren(name + " ", el("span", "", report ? String(report[`${side}_elo`]) : ""));
+    const [name, elo] = playerInfo(side);
+    const title = el("div", "", `${name ?? (side === "white" ? "Белые" : "Чёрные")} `);
+    title.append(el("span", "", elo ? String(elo) : ""));
+    $(id).replaceChildren(title);
+    if (live?.clock) {
+      const clock = el("span", "clock");
+      clock.dataset.side = side;
+      $(id).append(clock);
+    }
   }
 }
+
+/** Время на часах с поправкой на то, что прошло после последнего сообщения. */
+function updateClocks() {
+  for (const node of document.querySelectorAll(".clock")) {
+    const { side } = node.dataset;
+    const turn = positionAt(line.length).turn() === "w" ? "white" : "black";
+    // Часы Lichess запускаются после первого хода каждой стороны.
+    const running = !live.over && line.length >= 2 && side === turn;
+    const left = Math.max(0, live.clock[side] - (running ? Date.now() - live.clock.at : 0));
+    const seconds = Math.ceil(left / 1000);
+    node.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+    node.classList.toggle("running", running);
+    node.classList.toggle("low", running && seconds <= 20);
+  }
+}
+setInterval(() => live && updateClocks(), 200);
 
 function renderMoves() {
   const chess = new Chess(startFen);
@@ -194,14 +236,16 @@ function selectedElo() {
 async function updateHints(chess) {
   const id = ++positionId;
   ground.setAutoShapes([]);
+  if (live && !live.over) return showNote("Идёт партия на Lichess, подсказки отключены");
+  if (!$("show-hints").checked) return showNote("Подсказки выключены");
   const known = reportedMove();
   if (known) return showHints(known.human_moves, known);
   if (chess.isGameOver()) {
-    $("hints").replaceChildren(el("p", "muted", chess.isCheckmate() ? "Мат" : "Ничья"));
-    $("engine").textContent = "";
-    return;
+    return showNote(chess.isCheckmate() ? "Мат" : "Ничья");
   }
-  const elos = report ? [report.white_elo, report.black_elo] : [1500, 1500];
+  if (training && color(chess) !== training.color) return showNote("Ход Maia");
+  const base = training?.elo ?? 1500;
+  const elos = report ? [report.white_elo, report.black_elo] : [base, base];
   if (chess.turn() === "b") elos.reverse();
   const [elo, opponent] = elos.map((e) => Math.max(600, Math.min(3000, selectedElo() ?? e)));
   try {
@@ -209,10 +253,13 @@ async function updateHints(chess) {
       fen: startFen, moves: line.slice(0, ply), elo, opponent_elo: opponent, top: 3 } });
     if (id === positionId) showHints(moves);
   } catch (error) {
-    if (id !== positionId) return;
-    $("hints").replaceChildren(el("p", "muted", error.message));
-    $("engine").textContent = "";
+    if (id === positionId) showNote(error.message);
   }
+}
+
+function showNote(text) {
+  $("hints").replaceChildren(el("p", "muted", text));
+  $("engine").textContent = "";
 }
 
 function showHints(moves, known) {
@@ -242,7 +289,18 @@ function showHints(moves, known) {
 
 // --- Партия ----------------------------------------------------------------
 
+/** Во время партии на Lichess доска занята. */
+function busy() {
+  if (!search && !(live && !live.over)) return false;
+  $("play-status").textContent = search ? "Сначала отмените поиск" : "Сначала закончите партию";
+  return true;
+}
+
 async function openGame(newPgn, side = "white") {
+  if (busy()) return;
+  const review = live || training;
+  live = training = null;
+  if (review) showPlayControls();
   const id = ++gameId;
   $("status").textContent = "Разбираю партию…";
   const elo = selectedElo();
@@ -272,6 +330,14 @@ async function openGame(newPgn, side = "white") {
 }
 
 function reset() {
+  if (busy()) return;
+  live = training = null;
+  showPlayControls();
+  $("play-status").textContent = "";
+  clearBoard();
+}
+
+function clearBoard() {
   gameId++;
   report = pgn = null;
   startFen = DEFAULT_POSITION;
@@ -286,50 +352,29 @@ function reset() {
 
 const LOGIN_ERRORS = { cancelled: "Вход отменён.", failed: "Не удалось войти, попробуйте ещё раз." };
 
-function showLoginButtons() {
-  for (const name of Object.keys(PLATFORMS)) {
-    $(`${name}-login`).hidden = !config.logins.includes(name) || Boolean(currentUser);
-  }
-}
-
 function showUser(user) {
   currentUser = user;
-  showLoginButtons();
+  $("lichess-login").hidden = Boolean(user);
   $("google-button").hidden = Boolean(user);
   $("logout").hidden = !user;
   $("user-name").textContent = user?.name ?? "";
   $("login-hint").hidden = Boolean(user);
   $("profile").hidden = !user;
-  monthId++;
-  if (user) showPlatform(platform ?? (user.lichess && !user.chesscom ? "lichess" : "chesscom"));
-}
-
-function showPlatform(name) {
-  platform = name;
-  monthId++;
-  for (const tab of document.querySelectorAll(".tabs button")) {
-    tab.setAttribute("aria-pressed", tab.dataset.platform === name);
-  }
-  const username = currentUser[name];
-  const canLogin = config.logins.includes(name);
-  $("link-account").hidden = Boolean(username) || !canLogin;
-  $("link-account").href = `/auth/${name}`;
-  $("link-account").textContent = `Подключить ${PLATFORMS[name]}`;
-  $("chesscom-form").hidden = name !== "chesscom" || currentUser.chesscom_verified;
-  $("chesscom").value = currentUser.chesscom ?? "";
+  $("link-account").hidden = Boolean(user?.lichess);
+  $("disconnect-play").hidden = !user?.can_play;
   $("month").hidden = true;
   $("games").replaceChildren();
-  $("games-status").textContent = username ? ""
-    : name === "chesscom" && !canLogin ? "Укажите свой ник, чтобы увидеть партии"
-      : "Подключите аккаунт, чтобы увидеть партии";
-  if (username) loadMonths();
+  $("games-status").textContent = user && !user.lichess ? "Подключите Lichess, чтобы увидеть партии" : "";
+  monthId++;
+  showPlayForm();
+  if (user?.lichess) loadMonths();
 }
 
 async function loadMonths() {
   const id = ++monthId;
   $("games-status").textContent = "Загружаю партии…";
   try {
-    const months = await api(`/api/${platform}/months`);
+    const months = await api("/api/months");
     if (id !== monthId) return;
     $("month").replaceChildren(...months.map((value) => {
       const [year, month] = value.split("/").map(Number);
@@ -351,10 +396,10 @@ async function loadGames() {
   $("games").replaceChildren();
   $("games-status").textContent = "Загружаю партии…";
   try {
-    const games = await api(`/api/${platform}/games/${$("month").value}`);
+    const games = await api(`/api/games/${$("month").value}`);
     if (id !== monthId) return;
     $("games").replaceChildren(...games.map(gameButton));
-    $("games-status").textContent = platform === "lichess" && games.length >= LICHESS_LIMIT
+    $("games-status").textContent = games.length >= LICHESS_LIMIT
       ? `Показаны последние ${games.length} партий месяца` : `Партий за месяц: ${games.length}`;
   } catch (error) {
     if (id === monthId) $("games-status").textContent = error.message;
@@ -372,6 +417,7 @@ function gameButton(game) {
     el("small", "", date),
   );
   button.onclick = () => {
+    if (busy()) return;
     document.querySelector(".game.current")?.classList.remove("current");
     button.classList.add("current");
     openGame(game.pgn, game.color);
@@ -379,8 +425,7 @@ function gameButton(game) {
   return button;
 }
 
-function setupGoogle() {
-  const clientId = config.google_client_id;
+function setupGoogle(clientId) {
   $("login-hint").textContent = "Войдите, чтобы открыть историю партий.";
   if (!clientId) return;
   const script = document.createElement("script");
@@ -402,6 +447,255 @@ function setupGoogle() {
   document.head.append(script);
 }
 
+// --- Игра на Lichess --------------------------------------------------------
+
+const DONE = { mate: "мат", resign: "соперник сдался", stalemate: "пат", timeout: "игрок покинул партию",
+  draw: "ничья", outoftime: "время вышло", aborted: "партия отменена", noStart: "партия не началась" };
+
+/** Читает поток NDJSON. onEvent получает каждый объект. */
+async function readStream(response, onEvent) {
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(typeof data.detail === "string" ? data.detail : `Ошибка ${response.status}`);
+  }
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    buffer += value;
+    const lines = buffer.split("\n");
+    buffer = lines.pop();
+    for (const text of lines) {
+      if (!text) continue;
+      const event = JSON.parse(text);
+      if (event.error) throw new Error(event.error);
+      onEvent(event);
+    }
+  }
+}
+
+async function findGame() {
+  if (busy()) return;
+  const [minutes, increment] = $("time").value.split("+").map(Number);
+  const controller = new AbortController();
+  search = controller;
+  showPlayControls();
+  $("play-status").textContent = $("kind").value === "friend" ? "Ждём ответа соперника…" : "Ищем соперника…";
+  let game = null;
+  try {
+    const response = await fetch("/api/play", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        kind: $("kind").value, minutes, increment, level: Number($("level").value),
+        rated: $("rated").checked, username: $("opponent").value,
+        color: $("kind").value === "random" ? "random" : $("color").value,
+      }),
+    });
+    await readStream(response, (event) => { game = event.game ?? game; });
+    $("play-status").textContent = game ? "" : "Соперник не нашёлся";
+  } catch (error) {
+    $("play-status").textContent = controller.signal.aborted ? "Поиск отменён" : error.message;
+  }
+  search = null;
+  showPlayControls();
+  if (game) watchGame(game);
+}
+
+async function watchGame(id) {
+  training = null;
+  clearBoard();
+  live = { id, color: "white", white: { name: "…" }, black: { name: "…" }, over: false };
+  const mine = live;
+  $("play-status").textContent = "Подключаюсь к партии…";
+  showPlayControls();
+  while (live === mine && !mine.over) {
+    try {
+      await readStream(await fetch(`/api/play/${id}`), (event) => live === mine && onGameEvent(event));
+    } catch (error) {
+      $("play-status").textContent = `${error.message}. Переподключаюсь…`;
+    }
+    if (!mine.over) await new Promise((resolve) => setTimeout(resolve, 2000));
+  }
+}
+
+function onGameEvent(event) {
+  if (event.type === "gameFull") {
+    const info = (player) => ({
+      name: player.aiLevel ? `Компьютер, уровень ${player.aiLevel}` : player.name || "Аноним",
+      elo: player.rating,
+    });
+    live.white = info(event.white);
+    live.black = info(event.black);
+    live.color = event.black.id && event.black.id === currentUser.lichess.toLowerCase() ? "black" : "white";
+    orientation = live.color;
+    startFen = event.initialFen === "startpos" ? DEFAULT_POSITION : event.initialFen;
+    onGameState(event.state);
+  } else if (event.type === "gameState") {
+    onGameState(event);
+  } else if (event.type === "opponentGone") {
+    live.claimAt = event.gone ? Date.now() + (event.claimWinInSeconds ?? 0) * 1000 : null;
+    showPlayControls();
+  }
+}
+
+function onGameState(state) {
+  const atEnd = ply >= line.length;
+  line = state.moves ? state.moves.split(" ") : [];
+  ply = atEnd ? line.length : Math.min(ply, line.length);
+  live.sending = false;
+  live.clock = { white: state.wtime, black: state.btime, at: Date.now() };
+  const [mine, theirs] = live.color === "white" ? ["wdraw", "bdraw"] : ["bdraw", "wdraw"];
+  live.drawOffered = Boolean(state[mine]);
+  live.drawReceived = Boolean(state[theirs]);
+  live.over = !["created", "started"].includes(state.status);
+  if (live.over) {
+    let text = "Ничья";
+    if (["aborted", "noStart"].includes(state.status)) text = "Партия отменена";
+    else if (state.winner) text = state.winner === live.color ? "Вы победили" : "Вы проиграли";
+    if (state.winner === live.color || state.status !== "resign") {
+      const reason = DONE[state.status];
+      if (reason && reason !== "ничья" && !text.startsWith("Партия")) text += `: ${reason}`;
+    }
+    $("play-status").textContent = text;
+    if (currentUser?.lichess) loadMonths();
+  } else {
+    $("play-status").textContent = live.drawReceived ? "Соперник предлагает ничью"
+      : live.drawOffered ? "Вы предложили ничью" : "Идёт партия на Lichess";
+  }
+  showPlayControls();
+  render();
+}
+
+async function sendMove(uci) {
+  const mine = live;
+  const before = line;
+  line = [...line, uci];
+  ply = line.length;
+  mine.sending = true;
+  render();
+  try {
+    await api(`/api/play/${mine.id}/move/${uci}`, { method: "POST" });
+  } catch (error) {
+    if (live !== mine) return;
+    mine.sending = false;
+    if (line.length === before.length + 1 && line.at(-1) === uci) line = before;
+    ply = line.length;
+    render();
+    $("play-status").textContent = error.message;
+  }
+}
+
+async function gameAction(action) {
+  try {
+    await api(`/api/play/${live.id}/${action}`, { method: "POST" });
+  } catch (error) {
+    $("play-status").textContent = error.message;
+  }
+}
+
+function resetResign() {
+  delete $("resign").dataset.sure;
+  $("resign").textContent = "Сдаться";
+}
+
+function showPlayControls() {
+  const playing = Boolean(live && !live.over);
+  $("play-form").hidden = playing || Boolean(search);
+  $("play-controls").hidden = !playing && !search;
+  $("cancel-search").hidden = !search;
+  $("accept-draw").hidden = $("decline-draw").hidden = !playing || !live.drawReceived;
+  $("offer-draw").hidden = !playing || line.length < 2 || live.drawOffered || live.drawReceived;
+  $("claim-victory").hidden = !playing || !live.claimAt || Date.now() < live.claimAt;
+  $("abort").hidden = !playing || line.length >= 2;
+  $("resign").hidden = !playing || line.length < 2;
+  clearTimeout(showPlayControls.timer);
+  if (playing && live.claimAt > Date.now()) {
+    showPlayControls.timer = setTimeout(showPlayControls, live.claimAt - Date.now() + 100);
+  }
+}
+
+function showPlayForm() {
+  const kind = $("kind").value;
+  for (const node of document.querySelectorAll("#play-form [data-for]")) {
+    node.hidden = !node.dataset.for.split(" ").includes(kind);
+  }
+  $("opponent").required = kind === "friend";
+  // Со случайным соперником Lichess разрешает только рапид и классику.
+  for (const option of $("time").options) {
+    const [minutes, increment] = option.value.split("+").map(Number);
+    option.disabled = option.hidden = kind === "random" && minutes * 60 + increment * 40 < 480;
+  }
+  if ($("time").selectedOptions[0].disabled) $("time").value = "10+0";
+  const allowed = kind === "maia" || Boolean(currentUser?.can_play);
+  $("start").hidden = !allowed;
+  $("allow-play").hidden = allowed;
+}
+
+/** Возвращаемся в партию, если страницу закрыли или обновили. */
+async function resumeGame() {
+  if (!currentUser?.can_play) return;
+  const games = await api("/api/play").catch(() => []);
+  if (games.length && !live && !search) watchGame(games[0].id);
+}
+
+// --- Тренировка с Maia ------------------------------------------------------
+
+function startTraining() {
+  if (busy()) return;
+  live = null;
+  clearBoard();
+  const side = $("color").value === "random" ? ["white", "black"][Math.floor(Math.random() * 2)] : $("color").value;
+  training = { color: side, elo: Number($("maia-elo").value) };
+  orientation = side;
+  $("play-status").textContent = "Тренировка с Maia. Ход можно вернуть кнопкой ◀";
+  render();
+  maiaReply();
+}
+
+async function maiaReply() {
+  const mine = training;
+  const moves = line.slice(0, ply);
+  const chess = positionAt(ply);
+  if (chess.isGameOver()) {
+    const won = chess.isCheckmate() && color(chess) !== mine.color;
+    $("play-status").textContent = chess.isCheckmate() ? (won ? "Вы победили: мат" : "Maia победила: мат") : "Ничья";
+    return;
+  }
+  if (color(chess) === mine.color) return;
+  try {
+    const [answer] = await Promise.all([
+      api("/move", { method: "POST", body: {
+        fen: startFen, moves, elo: mine.elo, opponent_elo: mine.elo, top: 20 } }),
+      new Promise((resolve) => setTimeout(resolve, 500)),
+    ]);
+    if (training !== mine || line.slice(0, ply).join() !== moves.join()) return;
+    play(pickMove(answer.moves));
+  } catch (error) {
+    if (training === mine) $("play-status").textContent = error.message;
+  }
+}
+
+/** Случайный ход с учётом вероятностей: люди не всегда играют самый частый ход. */
+function pickMove(moves) {
+  let rest = Math.random() * moves.reduce((sum, m) => sum + m.probability, 0);
+  return (moves.find((m) => (rest -= m.probability) <= 0) ?? moves[0]).uci;
+}
+
+function reviewGame() {
+  const chess = new Chess(startFen);
+  for (const uci of line) chess.move(toMove(uci));
+  for (const [side, tag] of [["white", "White"], ["black", "Black"]]) {
+    const [name, elo] = playerInfo(side);
+    if (name) chess.setHeader(tag, name);
+    const rating = elo ?? training?.elo;
+    if (rating) chess.setHeader(`${tag}Elo`, String(rating));
+  }
+  openGame(chess.pgn(), orientation);
+}
+
 // --- События ---------------------------------------------------------------
 
 $("elo").append(new Option("по партии", ""));
@@ -421,17 +715,45 @@ $("back-to-game").onclick = () => {
   go(common);
 };
 $("month").onchange = loadGames;
-$("pgn-form").onsubmit = (event) => { event.preventDefault(); openGame($("pgn").value); };
-$("chesscom-form").onsubmit = async (event) => {
+$("show-hints").onchange = render;
+$("review").onclick = reviewGame;
+for (let elo = 800; elo <= 2600; elo += 200) $("maia-elo").append(new Option(elo, elo));
+$("maia-elo").value = "1400";
+for (let level = 1; level <= 8; level++) $("level").append(new Option(level, level));
+for (const time of ["3+2", "5+0", "5+3", "10+0", "10+5", "15+10", "30+0", "30+20"]) {
+  $("time").append(new Option(time, time));
+}
+$("time").value = "10+0";
+$("kind").onchange = showPlayForm;
+$("play-form").onsubmit = (event) => {
   event.preventDefault();
-  $("games-status").textContent = "Проверяю ник…";
+  if ($("kind").value === "maia") startTraining();
+  else findGame();
+};
+$("cancel-search").onclick = () => search?.abort();
+$("accept-draw").onclick = $("offer-draw").onclick = () => gameAction("draw");
+$("decline-draw").onclick = () => gameAction("decline-draw");
+$("claim-victory").onclick = () => gameAction("claim-victory");
+$("abort").onclick = () => gameAction("abort");
+$("resign").onclick = () => {
+  if ($("resign").dataset.sure) return gameAction("resign");
+  // Вместо confirm(): он останавливает часы на странице.
+  $("resign").dataset.sure = "1";
+  $("resign").textContent = "Точно сдаться?";
+  setTimeout(resetResign, 3000);
+};
+$("disconnect-play").onclick = async () => {
+  if (busy()) return;
   try {
-    showUser(await api("/api/me/chesscom", { method: "PUT", body: { username: $("chesscom").value } }));
+    await api("/api/play", { method: "DELETE" });
+    showUser(await api("/api/me"));
   } catch (error) {
     $("games-status").textContent = error.message;
   }
 };
+$("pgn-form").onsubmit = (event) => { event.preventDefault(); openGame($("pgn").value); };
 $("logout").onclick = async () => {
+  if (busy()) return;
   await api("/api/logout", { method: "POST" }).catch(() => {});
   globalThis.google?.accounts.id.disableAutoSelect();
   showUser(null);
@@ -442,24 +764,19 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "ArrowRight") go(ply + 1);
 });
 
-for (const tab of document.querySelectorAll(".tabs button")) {
-  tab.onclick = () => showPlatform(tab.dataset.platform);
-}
-
 async function init() {
+  showUser(null);
   render();
-  const params = new URLSearchParams(location.search);
-  if (params.get("platform") in PLATFORMS) platform = params.get("platform");
-  const loginError = LOGIN_ERRORS[params.get("login")];
+  const loginError = LOGIN_ERRORS[new URLSearchParams(location.search).get("login")];
   $("login-error").textContent = loginError ?? "";
   $("login-error").hidden = !loginError;
   if (location.search) history.replaceState(null, "", "/");
   try {
-    config = await api("/api/config");
-    setupGoogle();
+    setupGoogle((await api("/api/config")).google_client_id);
   } catch (error) {
     $("login-hint").textContent = error.message;
   }
   showUser(await api("/api/me").catch(() => null));
+  resumeGame();
 }
 init();
