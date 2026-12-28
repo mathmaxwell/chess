@@ -1,5 +1,6 @@
 """История партий из публичного API Chess.com (пароль пользователя не нужен)."""
 
+import os
 import re
 
 import httpx
@@ -15,10 +16,16 @@ class ChesscomError(Exception):
         self.status = status
 
 
+def user_agent() -> str:
+    """Chess.com просит указывать в User-Agent контакт разработчика."""
+    contact = os.environ.get("CHESSCOM_CONTACT")
+    return "human-chess/0.1" + (f" (contact: {contact})" if contact else "")
+
+
 def _get(path: str) -> dict:
     try:
         r = httpx.get(f"{BASE}/{path}", timeout=20, follow_redirects=True,
-                      headers={"User-Agent": "human-chess/0.1"})
+                      headers={"User-Agent": user_agent()})
     except httpx.HTTPError as exc:
         raise ChesscomError("Chess.com не отвечает, попробуйте позже") from exc
     if r.status_code in (404, 410):

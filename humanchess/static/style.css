@@ -26,6 +26,10 @@ main { display: grid; gap: 20px; padding: 20px; max-width: 1440px; margin: auto;
 button, select, input, textarea { font: inherit; color: inherit; background: #3c4048;
   border: 1px solid var(--line); border-radius: 6px; padding: 7px 11px; min-width: 0; }
 button { cursor: pointer; }
+a.button { color: #fff; background: #54803a; border-radius: 6px; padding: 8px 13px;
+  font-weight: 600; text-align: center; text-decoration: none; }
+a.button:hover { background: #618f45; }
+@media (max-width: 640px) { header, #account { flex-wrap: wrap; } }
 .row button, .row label { flex: none; }
 label select { margin-left: 6px; }
 button:hover:not(:disabled) { background: #4a4f59; }

@@ -15,6 +15,8 @@ let orientation = "white";
 let positionId = 0;  // отбрасываем ответы на устаревшие запросы
 let gameId = 0;
 let monthId = 0;
+let currentUser = null;
+let config = {};
 
 async function api(path, { method = "GET", body } = {}) {
   let response;
@@ -278,7 +280,20 @@ function reset() {
 
 // --- Профиль ---------------------------------------------------------------
 
+const LOGIN_ERRORS = {
+  cancelled: "Вход через Chess.com отменён.",
+  failed: "Не удалось войти через Chess.com, попробуйте ещё раз.",
+};
+
+function showChesscomButtons() {
+  $("chesscom-login").hidden = !config.chesscom_login || Boolean(currentUser);
+  $("chesscom-link").hidden = !config.chesscom_login || Boolean(currentUser?.chesscom);
+  $("chesscom-form").hidden = Boolean(currentUser?.via_chesscom);
+}
+
 function showUser(user) {
+  currentUser = user;
+  showChesscomButtons();
   $("google-button").hidden = Boolean(user);
   $("logout").hidden = !user;
   $("user-name").textContent = user?.name ?? "";
@@ -346,12 +361,15 @@ function gameButton(game) {
 }
 
 async function setupLogin() {
-  const { google_client_id: clientId } = await api("/api/config");
-  if (!clientId) {
-    $("login-hint").textContent = "Вход через Google ещё не настроен: нужен GOOGLE_CLIENT_ID (см. README).";
-    return;
-  }
-  $("login-hint").textContent = "Войдите через Google, чтобы открыть историю партий.";
+  config = await api("/api/config");
+  showChesscomButtons();
+  const clientId = config.google_client_id;
+  const loginError = LOGIN_ERRORS[new URLSearchParams(location.search).get("login")];
+  if (loginError) history.replaceState(null, "", "/");
+  $("login-hint").textContent = loginError ?? (clientId || config.chesscom_login
+    ? "Войдите, чтобы открыть историю партий."
+    : "Вход ещё не настроен (см. README).");
+  if (!clientId) return;
   const script = document.createElement("script");
   script.src = "https://accounts.google.com/gsi/client";
   script.onerror = () => { $("login-hint").textContent = "Не удалось загрузить вход Google."; };

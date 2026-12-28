@@ -14,6 +14,7 @@
 <header>
   <h1>Human Chess</h1>
   <div id="account">
+    <a id="chesscom-login" class="button" href="/auth/chesscom" hidden>Войти через Chess.com</a>
     <div id="google-button"></div>
     <span id="user-name"></span>
     <button id="logout" hidden>Выйти</button>
@@ -57,6 +58,7 @@
     <h2>Мои партии на Chess.com</h2>
     <p id="login-hint" class="muted"></p>
     <div id="profile" hidden>
+      <a id="chesscom-link" class="button" href="/auth/chesscom" hidden>Подключить Chess.com</a>
       <form id="chesscom-form" class="row">
         <input id="chesscom" placeholder="Ник на Chess.com" aria-label="Ник на Chess.com"
                maxlength="50" autocomplete="off" required>

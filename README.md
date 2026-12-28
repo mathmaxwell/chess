@@ -44,6 +44,16 @@ uvicorn humanchess.api:app
 
 Открывайте сайт именно через `localhost`, а не `127.0.0.1`: Google сверяет адрес.
 
+### Настройка входа через Chess.com
+
+1. Отправьте [заявку](https://forms.gle/RwGLuZkwDysCj2GV7). Данные для неё: тип клиента
+   **confidential**, scopes `openid profile`, redirect URI
+   `http://localhost:8000/auth/chesscom/callback` (и такой же с адресом своего сайта).
+2. После одобрения впишите в `.env` `CHESSCOM_CLIENT_ID` и `CHESSCOM_CLIENT_SECRET`.
+
+Кнопка появится сама. Ник Chess.com приходит подтверждённым, вводить его не нужно.
+Подробности: [документация Chess.com](https://chesscom.notion.site/Getting-started-with-Chess-com-OAuth-2-0-Server-5958e57c8c934a3aa7abda2d670969e8).
+
 ## API
 
 - `POST /move`: `{"fen": "...", "elo": 1500}` → вероятные человеческие ходы

@@ -1,5 +1,6 @@
 """Запуск: uvicorn humanchess.api:app"""
 
+import logging
 import os
 import secrets
 from functools import lru_cache
@@ -9,7 +10,7 @@ from typing import Annotated
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from google.auth.exceptions import GoogleAuthError, TransportError
 from google.auth.transport import requests as google_requests
@@ -17,11 +18,13 @@ from google.oauth2 import id_token
 from pydantic import BaseModel, Field
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import chesscom, users
+from . import chesscom, chesscom_login, users
 from .analyzer import DEFAULT_ELO, analyze_game, parse_fen, parse_pgn, predict_position
 from .model import HumanModel
 
 load_dotenv()
+
+log = logging.getLogger("uvicorn.error")
 
 MAX_PLIES = 600
 STATIC = Path(__file__).parent / "static"
@@ -115,12 +118,20 @@ User = Annotated[dict, Depends(current_user)]
 
 
 def _profile(user: dict) -> dict:
-    return {key: user[key] for key in ("name", "email", "chesscom")}
+    return {
+        "name": user["name"],
+        "email": user["email"],
+        "chesscom": user["chesscom"],
+        "via_chesscom": user["google_id"].startswith("chesscom:"),
+    }
 
 
 @app.get("/api/config")
 def config():
-    return {"google_client_id": os.environ.get("GOOGLE_CLIENT_ID") or None}
+    return {
+        "google_client_id": os.environ.get("GOOGLE_CLIENT_ID") or None,
+        "chesscom_login": chesscom_login.client_id() is not None,
+    }
 
 
 @app.post("/api/login")
@@ -138,6 +149,42 @@ def login(req: Login, request: Request):
     users.save_login(info["sub"], email, info.get("name") or email)
     request.session["user"] = info["sub"]
     return _profile(users.get(info["sub"]))
+
+
+@app.get("/auth/chesscom", include_in_schema=False)
+def chesscom_start(request: Request):
+    if not chesscom_login.client_id():
+        raise HTTPException(503, "Вход через Chess.com не настроен")
+    base = chesscom_login.base_url()
+    if str(request.base_url).split("://")[1].rstrip("/") != base.split("://")[1]:
+        # Cookie должна быть на том же адресе, куда вернёт Chess.com.
+        if "retry" in request.query_params:
+            raise HTTPException(500, "BASE_URL не совпадает с адресом сайта")
+        return RedirectResponse(f"{base}/auth/chesscom?retry=1", 303)
+    url, request.session["chesscom_login"] = chesscom_login.start()
+    return RedirectResponse(url, 303)
+
+
+@app.get(chesscom_login.CALLBACK_PATH, include_in_schema=False)
+def chesscom_callback(request: Request, code: str = "", state: str = "", error: str = ""):
+    saved = request.session.pop("chesscom_login", None)
+    if error or not code:
+        return RedirectResponse("/?login=cancelled", 303)
+    try:
+        account_id, username = chesscom_login.finish(code, state, saved)
+    except chesscom_login.LoginError as exc:
+        log.warning("Вход через Chess.com не удался: %s", exc)
+        return RedirectResponse("/?login=failed", 303)
+
+    current = users.get(request.session.get("user", ""))
+    if current and not current["google_id"].startswith("chesscom:"):
+        user_id = current["google_id"]  # вошли через Google: привязываем ник к этому профилю
+    else:
+        user_id = f"chesscom:{account_id}"
+        users.save_login(user_id, "", username)
+    users.set_chesscom(user_id, username)
+    request.session["user"] = user_id
+    return RedirectResponse("/", 303)
 
 
 @app.post("/api/logout")
