@@ -1,7 +1,8 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from humanchess import api, chesscom
+from humanchess import api, chesscom, users
+from humanchess.errors import PlatformError
 
 
 def raw_game(**extra):
@@ -17,6 +18,7 @@ def raw_game(**extra):
 def client(monkeypatch, tmp_path):
     monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "test.db"))
     monkeypatch.setenv("GOOGLE_CLIENT_ID", "client-id")
+    users.init()
     return TestClient(api.app)
 
 
@@ -40,13 +42,13 @@ def chesscom_api(monkeypatch):
 
     def get(path):
         if path not in pages:
-            raise chesscom.ChesscomError("нет", 404)
+            raise PlatformError("нет", 404)
         return pages[path]
     monkeypatch.setattr(chesscom, "_get", get)
 
 
 def test_requires_login(client):
-    for path in ("/api/me", "/api/months", "/api/games/2025/12"):
+    for path in ("/api/me", "/api/chesscom/months", "/api/chesscom/games/2025/12"):
         assert client.get(path).status_code == 401
     assert client.put("/api/me/chesscom", json={"username": "boris"}).status_code == 401
 
@@ -63,10 +65,10 @@ def test_login_disabled_without_client_id(client, monkeypatch):
 
 def test_profile_and_history(logged_in, chesscom_api):
     c = logged_in
-    assert c.get("/api/months").status_code == 409
+    assert c.get("/api/chesscom/months").status_code == 409
     assert c.put("/api/me/chesscom", json={"username": "Boris"}).json()["chesscom"] == "boris"
-    assert c.get("/api/months").json() == ["2025/12", "2025/11"]
-    games = c.get("/api/games/2025/12").json()
+    assert c.get("/api/chesscom/months").json() == ["2025/12", "2025/11"]
+    games = c.get("/api/chesscom/games/2025/12").json()
     assert len(games) == 1  # Chess960 пропущен
     assert games[0]["color"] == "black" and games[0]["result"] == "loss"
 

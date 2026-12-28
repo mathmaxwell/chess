@@ -8,7 +8,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
-from humanchess import api, chesscom_login
+from humanchess import api, chesscom_login, users
 
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 OTHER_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -22,6 +22,7 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setenv("CHESSCOM_CLIENT_SECRET", "chess-secret")
     monkeypatch.setenv("BASE_URL", "http://testserver")
     monkeypatch.setattr(chesscom_login, "_signing_key", lambda token: KEY.public_key())
+    users.init()
     return TestClient(api.app, follow_redirects=False)
 
 
@@ -47,18 +48,18 @@ def sign_in(client, monkeypatch, key=KEY, state=None, **claims):
 
 
 def test_sign_in(client, monkeypatch):
-    assert sign_in(client, monkeypatch) == "/"
+    assert sign_in(client, monkeypatch) == "/?platform=chesscom"
     me = client.get("/api/me").json()
-    assert me["chesscom"] == "erik" and me["via_chesscom"]
+    assert me["chesscom"] == "erik" and me["chesscom_verified"]
 
 
 def test_links_to_google_profile(client, monkeypatch):
     monkeypatch.setattr(api.id_token, "verify_oauth2_token",
                         lambda *_: {"sub": "g1", "email": "a@example.com", "name": "Анна"})
     client.post("/api/login", json={"credential": "x"})
-    assert sign_in(client, monkeypatch) == "/"
+    assert sign_in(client, monkeypatch) == "/?platform=chesscom"
     me = client.get("/api/me").json()
-    assert me["name"] == "Анна" and me["chesscom"] == "erik" and not me["via_chesscom"]
+    assert me["name"] == "Анна" and me["chesscom"] == "erik" and me["chesscom_verified"]
 
 
 @pytest.mark.parametrize("bad", [
@@ -66,18 +67,18 @@ def test_links_to_google_profile(client, monkeypatch):
     {"iss": "https://evil.example"}, {"key": OTHER_KEY},
 ])
 def test_rejects_forged_answer(client, monkeypatch, bad):
-    assert sign_in(client, monkeypatch, **bad) == "/?login=failed"
+    assert sign_in(client, monkeypatch, **bad) == "/?platform=chesscom&login=failed"
     assert client.get("/api/me").status_code == 401
 
 
 def test_callback_without_start_and_cancel(client):
     r = client.get("/auth/chesscom/callback", params={"code": "c", "state": "s"})
-    assert r.headers["location"] == "/?login=failed"
+    assert r.headers["location"] == "/?platform=chesscom&login=failed"
     r = client.get("/auth/chesscom/callback", params={"error": "access_denied"})
-    assert r.headers["location"] == "/?login=cancelled"
+    assert r.headers["location"] == "/?platform=chesscom&login=cancelled"
 
 
 def test_disabled_without_client_id(client, monkeypatch):
     monkeypatch.delenv("CHESSCOM_CLIENT_ID")
     assert client.get("/auth/chesscom").status_code == 503
-    assert client.get("/api/config").json()["chesscom_login"] is False
+    assert client.get("/api/config").json()["logins"] == ["lichess"]

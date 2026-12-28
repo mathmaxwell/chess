@@ -1,63 +1,35 @@
-"""Вход через Chess.com: OpenID Connect, Authorization Code + PKCE."""
+"""Вход через Chess.com (OpenID Connect)."""
 
-import base64
-import hashlib
 import os
 import secrets
 import ssl
 from functools import lru_cache
-from urllib.parse import urlencode
 
 import certifi
 import httpx
 import jwt
 
+from . import oauth
 from .chesscom import user_agent
+from .oauth import LoginError
 
 ISSUER = "https://oauth.chess.com"
-CALLBACK_PATH = "/auth/chesscom/callback"
-
-
-class LoginError(Exception):
-    pass
 
 
 def client_id() -> str | None:
     return os.environ.get("CHESSCOM_CLIENT_ID") or None
 
 
-def base_url() -> str:
-    return os.environ.get("BASE_URL", "http://localhost:8000").rstrip("/")
-
-
 def start() -> tuple[str, dict]:
-    """Адрес страницы входа и данные, которые нужно сохранить в сессии до возврата."""
-    saved = {key: secrets.token_urlsafe(48) for key in ("state", "nonce", "verifier")}
-    digest = hashlib.sha256(saved["verifier"].encode()).digest()
-    query = urlencode({
-        "client_id": client_id(),
-        "redirect_uri": base_url() + CALLBACK_PATH,
-        "response_type": "code",
-        "scope": "openid profile",
-        "state": saved["state"],
-        "nonce": saved["nonce"],
-        "code_challenge": base64.urlsafe_b64encode(digest).rstrip(b"=").decode(),
-        "code_challenge_method": "S256",
-    })
-    return f"{ISSUER}/authorize?{query}", saved
+    nonce = secrets.token_urlsafe(48)
+    url, saved = oauth.start("chesscom", f"{ISSUER}/authorize", client_id(),
+                             scope="openid profile", nonce=nonce)
+    return url, saved | {"nonce": nonce}
 
 
-def finish(code: str, state: str, saved: dict) -> tuple[str, str]:
+def finish(code: str, state: str, saved: dict | None) -> tuple[str, str]:
     """Проверяет ответ Chess.com и возвращает (постоянный ID, ник)."""
-    if not saved or not secrets.compare_digest(state.encode(), saved["state"].encode()):
-        raise LoginError("state не совпал")
-    data = {
-        "grant_type": "authorization_code",
-        "client_id": client_id(),
-        "redirect_uri": base_url() + CALLBACK_PATH,
-        "code": code,
-        "code_verifier": saved["verifier"],
-    }
+    data = oauth.token_request("chesscom", client_id(), code, state, saved)
     if secret := os.environ.get("CHESSCOM_CLIENT_SECRET"):
         data["client_secret"] = secret
     try:

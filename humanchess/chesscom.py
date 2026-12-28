@@ -5,15 +5,11 @@ import re
 
 import httpx
 
+from .errors import PlatformError
+
 BASE = "https://api.chess.com/pub/player"
 USERNAME = re.compile(r"[A-Za-z0-9_-]{2,50}")
 DRAWS = {"agreed", "repetition", "stalemate", "insufficient", "50move", "timevsinsufficient"}
-
-
-class ChesscomError(Exception):
-    def __init__(self, message: str, status: int = 502):
-        super().__init__(message)
-        self.status = status
 
 
 def user_agent() -> str:
@@ -27,20 +23,20 @@ def _get(path: str) -> dict:
         r = httpx.get(f"{BASE}/{path}", timeout=20, follow_redirects=True,
                       headers={"User-Agent": user_agent()})
     except httpx.HTTPError as exc:
-        raise ChesscomError("Chess.com не отвечает, попробуйте позже") from exc
+        raise PlatformError("Chess.com не отвечает, попробуйте позже") from exc
     if r.status_code in (404, 410):
-        raise ChesscomError("На Chess.com такого игрока или партий нет", 404)
+        raise PlatformError("На Chess.com такого игрока или партий нет", 404)
     if r.status_code == 429:
-        raise ChesscomError("Chess.com просит подождать, попробуйте через минуту", 503)
+        raise PlatformError("Chess.com просит подождать, попробуйте через минуту", 503)
     if r.status_code != 200:
-        raise ChesscomError(f"Chess.com ответил ошибкой {r.status_code}")
+        raise PlatformError(f"Chess.com ответил ошибкой {r.status_code}")
     return r.json()
 
 
 def find_player(username: str) -> str:
     """Проверяет, что игрок существует, и возвращает его ник."""
     if not USERNAME.fullmatch(username):
-        raise ChesscomError("Некорректный ник Chess.com", 422)
+        raise PlatformError("Некорректный ник Chess.com", 422)
     return _get(username.lower())["username"]
 
 

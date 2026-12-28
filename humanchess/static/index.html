@@ -15,6 +15,7 @@
   <h1>Human Chess</h1>
   <div id="account">
     <a id="chesscom-login" class="button" href="/auth/chesscom" hidden>Войти через Chess.com</a>
+    <a id="lichess-login" class="button" href="/auth/lichess" hidden>Войти через Lichess</a>
     <div id="google-button"></div>
     <span id="user-name"></span>
     <button id="logout" hidden>Выйти</button>
@@ -55,10 +56,15 @@
   </section>
 
   <section class="panel">
-    <h2>Мои партии на Chess.com</h2>
+    <h2>Мои партии</h2>
+    <p id="login-error" role="alert" hidden></p>
     <p id="login-hint" class="muted"></p>
     <div id="profile" hidden>
-      <a id="chesscom-link" class="button" href="/auth/chesscom" hidden>Подключить Chess.com</a>
+      <div class="tabs">
+        <button id="tab-chesscom" data-platform="chesscom">Chess.com</button>
+        <button id="tab-lichess" data-platform="lichess">Lichess</button>
+      </div>
+      <a id="link-account" class="button" hidden></a>
       <form id="chesscom-form" class="row">
         <input id="chesscom" placeholder="Ник на Chess.com" aria-label="Ник на Chess.com"
                maxlength="50" autocomplete="off" required>

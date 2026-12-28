@@ -4,7 +4,10 @@ import { Chess, DEFAULT_POSITION } from "/static/vendor/chess.js";
 const $ = (id) => document.getElementById(id);
 const MARKS = { "зевок": "??", "ошибка": "?", "неточность": "?!" };
 const RESULTS = { win: "Победа", loss: "Поражение", draw: "Ничья" };
-const TIME_CLASSES = { bullet: "пуля", blitz: "блиц", rapid: "рапид", daily: "по переписке" };
+const TIME_CLASSES = { bullet: "пуля", blitz: "блиц", rapid: "рапид", daily: "по переписке",
+  ultraBullet: "ультрапуля", classical: "классика", correspondence: "по переписке" };
+const PLATFORMS = { chesscom: "Chess.com", lichess: "Lichess" };
+const LICHESS_LIMIT = 200;
 
 let startFen = DEFAULT_POSITION;
 let line = [];       // ходы на доске (UCI)
@@ -16,7 +19,8 @@ let positionId = 0;  // отбрасываем ответы на устарев�
 let gameId = 0;
 let monthId = 0;
 let currentUser = null;
-let config = {};
+let config = { logins: [] };
+let platform = null;
 
 async function api(path, { method = "GET", body } = {}) {
   let response;
@@ -280,38 +284,52 @@ function reset() {
 
 // --- Профиль ---------------------------------------------------------------
 
-const LOGIN_ERRORS = {
-  cancelled: "Вход через Chess.com отменён.",
-  failed: "Не удалось войти через Chess.com, попробуйте ещё раз.",
-};
+const LOGIN_ERRORS = { cancelled: "Вход отменён.", failed: "Не удалось войти, попробуйте ещё раз." };
 
-function showChesscomButtons() {
-  $("chesscom-login").hidden = !config.chesscom_login || Boolean(currentUser);
-  $("chesscom-link").hidden = !config.chesscom_login || Boolean(currentUser?.chesscom);
-  $("chesscom-form").hidden = Boolean(currentUser?.via_chesscom);
+function showLoginButtons() {
+  for (const name of Object.keys(PLATFORMS)) {
+    $(`${name}-login`).hidden = !config.logins.includes(name) || Boolean(currentUser);
+  }
 }
 
 function showUser(user) {
   currentUser = user;
-  showChesscomButtons();
+  showLoginButtons();
   $("google-button").hidden = Boolean(user);
   $("logout").hidden = !user;
   $("user-name").textContent = user?.name ?? "";
   $("login-hint").hidden = Boolean(user);
   $("profile").hidden = !user;
-  $("chesscom").value = user?.chesscom ?? "";
+  monthId++;
+  if (user) showPlatform(platform ?? (user.lichess && !user.chesscom ? "lichess" : "chesscom"));
+}
+
+function showPlatform(name) {
+  platform = name;
+  monthId++;
+  for (const tab of document.querySelectorAll(".tabs button")) {
+    tab.setAttribute("aria-pressed", tab.dataset.platform === name);
+  }
+  const username = currentUser[name];
+  const canLogin = config.logins.includes(name);
+  $("link-account").hidden = Boolean(username) || !canLogin;
+  $("link-account").href = `/auth/${name}`;
+  $("link-account").textContent = `Подключить ${PLATFORMS[name]}`;
+  $("chesscom-form").hidden = name !== "chesscom" || currentUser.chesscom_verified;
+  $("chesscom").value = currentUser.chesscom ?? "";
   $("month").hidden = true;
   $("games").replaceChildren();
-  $("games-status").textContent = user && !user.chesscom ? "Укажите свой ник, чтобы увидеть партии" : "";
-  monthId++;
-  if (user?.chesscom) loadMonths();
+  $("games-status").textContent = username ? ""
+    : name === "chesscom" && !canLogin ? "Укажите свой ник, чтобы увидеть партии"
+      : "Подключите аккаунт, чтобы увидеть партии";
+  if (username) loadMonths();
 }
 
 async function loadMonths() {
   const id = ++monthId;
   $("games-status").textContent = "Загружаю партии…";
   try {
-    const months = await api("/api/months");
+    const months = await api(`/api/${platform}/months`);
     if (id !== monthId) return;
     $("month").replaceChildren(...months.map((value) => {
       const [year, month] = value.split("/").map(Number);
@@ -333,10 +351,11 @@ async function loadGames() {
   $("games").replaceChildren();
   $("games-status").textContent = "Загружаю партии…";
   try {
-    const games = await api(`/api/games/${$("month").value}`);
+    const games = await api(`/api/${platform}/games/${$("month").value}`);
     if (id !== monthId) return;
     $("games").replaceChildren(...games.map(gameButton));
-    $("games-status").textContent = `Партий за месяц: ${games.length}`;
+    $("games-status").textContent = platform === "lichess" && games.length >= LICHESS_LIMIT
+      ? `Показаны последние ${games.length} партий месяца` : `Партий за месяц: ${games.length}`;
   } catch (error) {
     if (id === monthId) $("games-status").textContent = error.message;
   }
@@ -347,7 +366,7 @@ function gameButton(game) {
   const button = el("button", `game ${game.result}`);
   const date = new Date(game.end_time * 1000).toLocaleDateString("ru", { day: "numeric", month: "short" });
   button.append(
-    el("span", "", `${game[opponent]} (${game[`${opponent}_elo`]})`),
+    el("span", "", `${game[opponent]} (${game[`${opponent}_elo`] ?? "?"})`),
     el("span", "", RESULTS[game.result]),
     el("small", "", TIME_CLASSES[game.time_class] ?? game.time_class),
     el("small", "", date),
@@ -360,15 +379,9 @@ function gameButton(game) {
   return button;
 }
 
-async function setupLogin() {
-  config = await api("/api/config");
-  showChesscomButtons();
+function setupGoogle() {
   const clientId = config.google_client_id;
-  const loginError = LOGIN_ERRORS[new URLSearchParams(location.search).get("login")];
-  if (loginError) history.replaceState(null, "", "/");
-  $("login-hint").textContent = loginError ?? (clientId || config.chesscom_login
-    ? "Войдите, чтобы открыть историю партий."
-    : "Вход ещё не настроен (см. README).");
+  $("login-hint").textContent = "Войдите, чтобы открыть историю партий.";
   if (!clientId) return;
   const script = document.createElement("script");
   script.src = "https://accounts.google.com/gsi/client";
@@ -429,6 +442,24 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "ArrowRight") go(ply + 1);
 });
 
-render();
-api("/api/me").then(showUser, () => showUser(null));
-setupLogin().catch((error) => { $("login-hint").textContent = error.message; });
+for (const tab of document.querySelectorAll(".tabs button")) {
+  tab.onclick = () => showPlatform(tab.dataset.platform);
+}
+
+async function init() {
+  render();
+  const params = new URLSearchParams(location.search);
+  if (params.get("platform") in PLATFORMS) platform = params.get("platform");
+  const loginError = LOGIN_ERRORS[params.get("login")];
+  $("login-error").textContent = loginError ?? "";
+  $("login-error").hidden = !loginError;
+  if (location.search) history.replaceState(null, "", "/");
+  try {
+    config = await api("/api/config");
+    setupGoogle();
+  } catch (error) {
+    $("login-hint").textContent = error.message;
+  }
+  showUser(await api("/api/me").catch(() => null));
+}
+init();
